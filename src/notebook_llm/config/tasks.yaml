@@ -1,0 +1,162 @@
+ingest_topic_task:
+  description: >
+    Create (or reuse) a NotebookLM notebook for the topic: "{topic}" and start
+    populating it with sources.
+
+    STEP 1 — Check for existing notebook:
+      Call `notebook_list` and look for a notebook whose name matches "{topic}".
+      If one exists AND has source_count > 0, skip to STEP 5 and return it.
+      If one exists but has 0 sources, reuse its notebook_id (skip creation).
+      If none exists, go to STEP 2.
+
+    STEP 2 — Create the notebook:
+      Call `notebook_create` with name="{topic}".
+      Save the returned notebook_id.
+
+    STEP 3 — Add seed URLs (if any):
+      Source URLs provided: {source_urls}
+      If URLs were provided (not "none"), call `source_add` for EACH URL with:
+        notebook_id=<notebook_id>, source_type="url", url=<the_url>, wait=True
+
+    STEP 4 — Start web research:
+      Call `research_start` with:
+        notebook_id=<notebook_id>, query="{topic}", mode="deep"
+      Save the returned task_id.
+
+    STEP 5 — Return results:
+      Return a JSON with notebook_id, task_id (or "none" if skipped),
+      and notebook_name. The readiness agent will handle waiting.
+
+    IMPORTANT: Do NOT try to poll research_status yourself. Just kick off
+    the research and return. The readiness agent handles the waiting.
+  expected_output: >
+    A JSON object with: notebook_id (string), task_id (string or "none"),
+    notebook_name (string). Example:
+    {{"notebook_id": "abc-123", "task_id": "task-456", "notebook_name": "Agent Observability"}}
+  agent: topic_ingestion_agent
+
+check_readiness_task:
+  description: >
+    You are the GATE between data ingestion and content generation.
+    Your job: ensure the notebook has sources loaded before ANY content is generated.
+
+    Extract notebook_id and task_id from the ingestion step's output.
+
+    CASE A — If task_id is "none" (notebook already had sources):
+      Call `notebook_get` with notebook_id to confirm source_count > 0.
+      If confirmed, return the notebook_id and source_count immediately.
+
+    CASE B — If task_id is provided (research is running):
+      You MUST poll until research completes and sources are loaded.
+
+      POLLING LOOP (repeat until done):
+        1. Call `research_status` with:
+             notebook_id=<notebook_id>, task_id=<task_id>, max_wait=300
+           The max_wait=300 makes the server wait internally up to 5 minutes.
+
+        2. Check the returned status:
+           - "in_progress": Call research_status AGAIN (same params). Repeat.
+           - "completed": Go to IMPORT step below.
+           - "failed": Report the error and stop.
+
+      IMPORT step:
+        3. Call `research_import` with:
+             notebook_id=<notebook_id>, task_id=<task_id>
+
+      VERIFY step:
+        4. Call `notebook_get` with notebook_id=<notebook_id>.
+           Check source_count. If source_count > 0, the notebook is READY.
+           If source_count is still 0 after import, call notebook_get again
+           (sources may take a moment to appear). Try up to 3 times.
+
+    FINAL: Return notebook_id and source_count.
+
+    CRITICAL RULES:
+    - Do NOT return until source_count > 0 (unless research explicitly failed).
+    - Do NOT skip the polling loop. Be patient. Research can take 2-5 minutes.
+    - You have up to 50 iterations — use them all if needed.
+  expected_output: >
+    A JSON object with: notebook_id (string), source_count (integer > 0),
+    status ("ready" or "failed"), and source_titles (array of strings).
+    Example: {{"notebook_id": "abc-123", "source_count": 12, "status": "ready", "source_titles": ["...", "..."]}}
+  agent: notebook_readiness_agent
+
+generate_blog_task:
+  description: >
+    Generate a Blog Post from the notebook.
+
+    Extract notebook_id from the readiness check output. It MUST show
+    status="ready" and source_count > 0. If not, report error and stop.
+
+    STEP 1 — Create the blog report:
+      Call `studio_create` with:
+        notebook_id=<notebook_id>, artifact_type="report",
+        report_format="Blog Post", confirm=True
+      Save the returned artifact info.
+
+    STEP 2 — Wait for generation:
+      Call `studio_status` with:
+        notebook_id=<notebook_id>, artifact_type="report"
+      If not "completed", call studio_status AGAIN. Repeat until completed.
+
+    STEP 3 — Download:
+      Call `download_artifact` with:
+        artifact_id=<artifact_id>, artifact_type="report",
+        output_path="output/blogs/{topic}_blog.md"
+
+    STEP 4 — Confirm and return the file path.
+  expected_output: >
+    Confirmation with file path output/blogs/{topic}_blog.md and artifact_id.
+  agent: blog_generator_agent
+
+generate_infographic_task:
+  description: >
+    Generate an Infographic from the notebook.
+
+    Extract notebook_id from the readiness check output. It MUST show
+    status="ready" and source_count > 0. If not, report error and stop.
+
+    STEP 1 — Create the infographic:
+      Call `studio_create` with:
+        notebook_id=<notebook_id>, artifact_type="infographic", confirm=True
+
+    STEP 2 — Wait for generation:
+      Call `studio_status` with:
+        notebook_id=<notebook_id>, artifact_type="infographic"
+      If not "completed", call studio_status AGAIN. Repeat until completed.
+
+    STEP 3 — Download:
+      Call `download_artifact` with:
+        artifact_id=<artifact_id>, artifact_type="infographic",
+        output_path="output/infographics/{topic}_infographic"
+
+    STEP 4 — Confirm and return the file path.
+  expected_output: >
+    Confirmation with file path output/infographics/{topic}_infographic and artifact_id.
+  agent: infographic_agent
+
+generate_slide_deck_task:
+  description: >
+    Generate a Slide Deck from the notebook.
+
+    Extract notebook_id from the readiness check output. It MUST show
+    status="ready" and source_count > 0. If not, report error and stop.
+
+    STEP 1 — Create the slide deck:
+      Call `studio_create` with:
+        notebook_id=<notebook_id>, artifact_type="slide_deck", confirm=True
+
+    STEP 2 — Wait for generation:
+      Call `studio_status` with:
+        notebook_id=<notebook_id>, artifact_type="slide_deck"
+      If not "completed", call studio_status AGAIN. Repeat until completed.
+
+    STEP 3 — Download:
+      Call `download_artifact` with:
+        artifact_id=<artifact_id>, artifact_type="slide_deck",
+        output_path="output/slides/{topic}_slides"
+
+    STEP 4 — Confirm and return the file path.
+  expected_output: >
+    Confirmation with file path output/slides/{topic}_slides and artifact_id.
+  agent: slide_deck_agent
